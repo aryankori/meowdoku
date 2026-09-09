@@ -24,7 +24,7 @@ class VisionError(RuntimeError):
 def load_image(path: str | Path) -> np.ndarray:
     image = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if image is None:
-        raise VisionError(f"Could not read image: {path}")
+        raise VisionError(f"Could not read screenshot: {path}")
     return image
 
 
@@ -57,31 +57,46 @@ def _infer_grid(contours: list[np.ndarray]) -> tuple[list[tuple[int, int, int, i
     rects = [cv2.boundingRect(c) for c in contours]
     if len(rects) < 16:
         raise VisionError("Not enough colored cells detected to identify a board")
+
     widths = np.array([r[2] for r in rects], dtype=float)
     heights = np.array([r[3] for r in rects], dtype=float)
     med_w, med_h = float(np.median(widths)), float(np.median(heights))
-    filtered = [r for r in rects if 0.70 * med_w <= r[2] <= 1.30 * med_w and 0.70 * med_h <= r[3] <= 1.30 * med_h]
+
+    # Instruction-panel squares and other UI icons can also be saturated.
+    # Board cells form the dominant, tightly clustered square-size population,
+    # so use a narrower size band to exclude those unrelated UI elements.
+    filtered = [
+        r for r in rects
+        if 0.84 * med_w <= r[2] <= 1.16 * med_w
+        and 0.84 * med_h <= r[3] <= 1.16 * med_h
+    ]
     if len(filtered) < 16:
         raise VisionError("Colored-cell detection was too noisy")
+
     filtered.sort(key=lambda r: (r[1], r[0]))
     centers = [(x + w / 2, y + h / 2) for x, y, w, h in filtered]
     spacing = max(med_w, med_h) * 0.55
     xgroups = _cluster_positions([x for x, _ in centers], spacing)
     ygroups = _cluster_positions([y for _, y in centers], spacing)
+
     if len(xgroups) != len(ygroups) or not (4 <= len(xgroups) <= 15):
         raise VisionError(f"Could not infer a square board size (x={len(xgroups)}, y={len(ygroups)})")
     n = len(xgroups)
+
     x_centers = [float(np.mean([centers[i][0] for i in g])) for g in xgroups]
     y_centers = [float(np.mean([centers[i][1] for i in g])) for g in ygroups]
     by_grid: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+
     for rect, (cx, cy) in zip(filtered, centers):
         col = int(np.argmin(np.abs(np.asarray(x_centers) - cx)))
         row = int(np.argmin(np.abs(np.asarray(y_centers) - cy)))
         if (row, col) in by_grid:
             raise VisionError("Duplicate cell assignment while reconstructing grid")
         by_grid[(row, col)] = rect
+
     if len(by_grid) != n * n:
         raise VisionError(f"Expected {n*n} cells, detected {len(by_grid)}")
+
     return [by_grid[(r, c)] for r in range(n) for c in range(n)], n
 
 
@@ -138,8 +153,13 @@ def detect_board(image: np.ndarray) -> DetectedBoard:
 
     cat_scores = [_cat_score(image, rect) for rect in rects]
     x_scores = [_x_score(image, rect) for rect in rects]
+
+    # In these screenshots most marked cells contain a large white X, so the
+    # median X score is high. A relative-to-median threshold therefore fails.
+    # The game uses a very bright white X, while empty cells have almost none.
     cat_cut = max(0.015, float(np.median(cat_scores) * 4.0))
-    x_cut = max(0.08, float(np.median(x_scores) * 2.5))
+    x_cut = 0.50
+
     cats: set[Coord] = set()
     blocked: set[Coord] = set()
     for idx, (cs, xs) in enumerate(zip(cat_scores, x_scores)):
@@ -152,7 +172,10 @@ def detect_board(image: np.ndarray) -> DetectedBoard:
     puzzle = Puzzle.from_lists(region_grid, cats=cats, blocked=blocked)
     x0, y0 = min(x for x, _, _, _ in rects), min(y for _, y, _, _ in rects)
     x1, y1 = max(x + w for x, _, w, _ in rects), max(y + h for _, y, _, h in rects)
-    centers_grid = tuple(tuple((x + w // 2, y + h // 2) for x, y, w, h in rects[r*n:(r+1)*n]) for r in range(n))
+    centers_grid = tuple(
+        tuple((x + w // 2, y + h // 2) for x, y, w, h in rects[r*n:(r+1)*n])
+        for r in range(n)
+    )
     norm = compactness / max(1.0, float(np.sum(np.var(samples, axis=0)) * len(samples)))
     confidence = float(max(0.0, min(1.0, 1.0 - norm)))
     return DetectedBoard(puzzle, (x0, y0, x1, y1), centers_grid, confidence)
