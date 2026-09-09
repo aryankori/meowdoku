@@ -149,7 +149,15 @@ class ImageDetector {
     }
 
     private fun sampleColor(bitmap: Bitmap, c: Component): IntArray {
-        val points = listOf(.25f to .25f, .75f to .25f, .25f to .75f, .75f to .75f)
+        // X marks run along both diagonals, while cats occupy the cell center.
+        // Sample a broad inner ring and take channel medians so either decoration
+        // cannot dominate the underlying territory colour.
+        val points = listOf(
+            .16f to .22f, .28f to .14f, .50f to .14f, .72f to .14f, .84f to .22f,
+            .14f to .50f, .86f to .50f,
+            .14f to .72f, .28f to .86f, .50f to .86f, .72f to .86f, .86f to .72f,
+            .22f to .84f, .22f to .28f, .78f to .22f, .78f to .78f,
+        )
         val colors = points.map { (px, py) ->
             bitmap.getPixel(
                 (c.left + c.width * px).toInt().coerceIn(0, bitmap.width - 1),
@@ -157,9 +165,9 @@ class ImageDetector {
             )
         }
         return intArrayOf(
-            colors.map(Color::red).average().toInt(),
-            colors.map(Color::green).average().toInt(),
-            colors.map(Color::blue).average().toInt(),
+            channelMedian(colors.map(Color::red)),
+            channelMedian(colors.map(Color::green)),
+            channelMedian(colors.map(Color::blue)),
         )
     }
 
@@ -250,6 +258,11 @@ class ImageDetector {
     private fun median(values: List<Double>): Double {
         val s = values.sorted()
         return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2.0
+    }
+
+    private fun channelMedian(values: List<Int>): Int {
+        val s = values.sorted()
+        return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2
     }
 
     private fun clamp01(value: Float): Float = value.coerceIn(0f, 1f)
