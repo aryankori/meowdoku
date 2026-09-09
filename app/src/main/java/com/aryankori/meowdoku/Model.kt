@@ -18,6 +18,19 @@ data class Puzzle(
         val all = cats + blocked
         all.forEach { require(it.row in 0 until size && it.col in 0 until size) }
         require(cats.intersect(blocked).isEmpty())
+        for (cat in cats) {
+            for (other in cats) {
+                if (cat == other) continue
+                require(cat.row != other.row) { "Starting cats share a row" }
+                require(cat.col != other.col) { "Starting cats share a column" }
+                require(maxOf(kotlin.math.abs(cat.row - other.row), kotlin.math.abs(cat.col - other.col)) > 1) {
+                    "Starting cats touch"
+                }
+            }
+        }
+        require(cats.map { regionAt(it) }.toSet().size == cats.size) {
+            "Starting cats share a region"
+        }
     }
 
     fun regionAt(c: Coord): Int = regions[c.row][c.col]
