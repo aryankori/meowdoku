@@ -1,0 +1,214 @@
+package com.aryankori.meowdoku
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+class ImageDetector {
+    data class DetectedBoard(
+        val puzzle: Puzzle,
+        val centers: List<List<Pair<Float, Float>>>,
+        val confidence: Float,
+    )
+
+    fun detect(bitmap: Bitmap): DetectedBoard {
+        val image = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        val components = findColoredComponents(image)
+        require(components.size >= 16) { "Could not find enough board cells" }
+
+        val medW = median(components.map { it.width.toDouble() }).toFloat()
+        val medH = median(components.map { it.height.toDouble() }).toFloat()
+        val filtered = components.filter {
+            it.width in (medW * .70f)..(medW * 1.30f) &&
+                it.height in (medH * .70f)..(medH * 1.30f)
+        }
+        val tolerance = maxOf(medW, medH) * .55f
+        val xs = clusterCenters(filtered.map { it.cx }, tolerance)
+        val ys = clusterCenters(filtered.map { it.cy }, tolerance)
+        require(xs.size == ys.size && xs.size in 4..15) { "Could not infer square board size" }
+        val n = xs.size
+
+        val grid = Array(n) { arrayOfNulls<Component>(n) }
+        for (cell in filtered) {
+            val c = xs.indices.minByOrNull { abs(xs[it] - cell.cx) }!!
+            val r = ys.indices.minByOrNull { abs(ys[it] - cell.cy) }!!
+            require(grid[r][c] == null) { "Duplicate board-cell assignment" }
+            grid[r][c] = cell
+        }
+        require(grid.all { row -> row.all { it != null } }) { "Missing cells in board grid" }
+
+        val samples = Array(n * n) { idx -> sampleColor(image, grid[idx / n][idx % n]!!) }
+        val palette = clusterPalette(samples, n)
+        val regions = Array(n) { r -> IntArray(n) { c -> nearestPalette(samples[r * n + c], palette) } }
+        val cats = mutableSetOf<Coord>()
+        val blocked = mutableSetOf<Coord>()
+        for (r in 0 until n) for (c in 0 until n) {
+            val cell = grid[r][c]!!
+            val cat = catScore(image, cell)
+            val cross = xScore(image, cell)
+            if (cat > .045f) cats += Coord(r, c)
+            else if (cross > .10f) blocked += Coord(r, c)
+        }
+
+        val puzzle = Puzzle(regions, cats, blocked)
+        val centers = ys.map { y -> xs.map { x -> x to y } }
+        return DetectedBoard(puzzle, centers, .92f)
+    }
+
+    private data class Component(val left: Int, val top: Int, val width: Int, val height: Int) {
+        val cx = left + width / 2f
+        val cy = top + height / 2f
+    }
+
+    private fun findColoredComponents(bitmap: Bitmap): List<Component> {
+        val w = bitmap.width
+        val h = bitmap.height
+        val step = 2
+        val sw = (w + step - 1) / step
+        val sh = (h + step - 1) / step
+        val mask = BooleanArray(sw * sh)
+        val visited = BooleanArray(sw * sh)
+        for (y in 0 until sh) for (x in 0 until sw) {
+            val color = bitmap.getPixel(minOf(w - 1, x * step), minOf(h - 1, y * step))
+            val hsv = FloatArray(3)
+            Color.colorToHSV(color, hsv)
+            mask[y * sw + x] = hsv[1] > .30f && hsv[2] > .45f
+        }
+
+        val out = mutableListOf<Component>()
+        val queue = IntArray(sw * sh)
+        for (sy in 0 until sh) for (sx in 0 until sw) {
+            val start = sy * sw + sx
+            if (!mask[start] || visited[start]) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            visited[start] = true
+            var minX = sx
+            var maxX = sx
+            var minY = sy
+            var maxY = sy
+            var count = 0
+            while (head < tail) {
+                val id = queue[head++]
+                val x = id % sw
+                val y = id / sw
+                count++
+                minX = minOf(minX, x); maxX = maxOf(maxX, x)
+                minY = minOf(minY, y); maxY = maxOf(maxY, y)
+                val dirs = intArrayOf(1, 0, -1, 0, 0, 1, 0, -1)
+                for (d in 0 until 8 step 2) {
+                    val nx = x + dirs[d]
+                    val ny = y + dirs[d + 1]
+                    if (nx !in 0 until sw || ny !in 0 until sh) continue
+                    val nid = ny * sw + nx
+                    if (mask[nid] && !visited[nid]) {
+                        visited[nid] = true
+                        queue[tail++] = nid
+                    }
+                }
+            }
+            val cw = (maxX - minX + 1) * step
+            val ch = (maxY - minY + 1) * step
+            if (cw in 40..140 && ch in 40..140 && count > 250) {
+                out += Component(minX * step, minY * step, cw, ch)
+            }
+        }
+        return out
+    }
+
+    private fun sampleColor(bitmap: Bitmap, c: Component): IntArray {
+        val points = listOf(.25f to .25f, .75f to .25f, .25f to .75f, .75f to .75f)
+        val colors = points.map { (px, py) -> bitmap.getPixel((c.left + c.width * px).toInt(), (c.top + c.height * py).toInt()) }
+        return intArrayOf(
+            colors.map(Color::red).average().toInt(),
+            colors.map(Color::green).average().toInt(),
+            colors.map(Color::blue).average().toInt(),
+        )
+    }
+
+    private fun clusterPalette(samples: Array<IntArray>, k: Int): Array<IntArray> {
+        val centers = mutableListOf<IntArray>()
+        for (sample in samples) {
+            val nearest = if (centers.isEmpty()) Float.POSITIVE_INFINITY else centers.minOf { distance(it, sample) }
+            if (centers.isEmpty() || (nearest > 32f && centers.size < k)) centers += sample.copyOf()
+        }
+        while (centers.size < k) centers += samples[centers.size].copyOf()
+        repeat(8) {
+            val groups = Array(k) { mutableListOf<IntArray>() }
+            samples.forEach { s -> groups[nearestPalette(s, centers)] += s }
+            for (i in 0 until k) if (groups[i].isNotEmpty()) {
+                centers[i] = intArrayOf(
+                    groups[i].map { it[0] }.average().toInt(),
+                    groups[i].map { it[1] }.average().toInt(),
+                    groups[i].map { it[2] }.average().toInt(),
+                )
+            }
+        }
+        return centers.toTypedArray()
+    }
+
+    private fun nearestPalette(sample: IntArray, palette: List<IntArray>): Int =
+        palette.indices.minByOrNull { distance(sample, palette[it]) }!!
+
+    private fun distance(a: IntArray, b: IntArray): Float =
+        sqrt((0..2).sumOf { (a[it] - b[it]).toDouble().pow(2.0) }).toFloat()
+
+    private fun catScore(bitmap: Bitmap, c: Component): Float {
+        var dark = 0
+        var total = 0
+        val x0 = c.left + (c.width * .15f).toInt()
+        val x1 = c.left + (c.width * .85f).toInt()
+        val y0 = c.top + (c.height * .15f).toInt()
+        val y1 = c.top + (c.height * .85f).toInt()
+        for (y in y0 until y1 step 2) for (x in x0 until x1 step 2) {
+            val p = bitmap.getPixel(x, y)
+            val gray = Color.red(p) * .299 + Color.green(p) * .587 + Color.blue(p) * .114
+            if (gray < 75) dark++
+            total++
+        }
+        return dark / total.coerceAtLeast(1).toFloat()
+    }
+
+    private fun xScore(bitmap: Bitmap, c: Component): Float {
+        var hits = 0
+        var total = 0
+        val cx = c.left + c.width / 2f
+        val cy = c.top + c.height / 2f
+        val band = c.width * .10f
+        for (i in -20..20) {
+            val t = i / 20f
+            for (diag in -1..1) {
+                val xA = (cx + t * c.width * .30f).toInt()
+                val yA = (cy + t * c.height * .30f + diag * band * .12f).toInt()
+                val xB = (cx + t * c.width * .30f).toInt()
+                val yB = (cy - t * c.height * .30f + diag * band * .12f).toInt()
+                for ((x, y) in arrayOf(xA to yA, xB to yB)) {
+                    val p = bitmap.getPixel(x.coerceIn(0, bitmap.width - 1), y.coerceIn(0, bitmap.height - 1))
+                    val hsv = FloatArray(3)
+                    Color.colorToHSV(p, hsv)
+                    if (hsv[1] < .18f && hsv[2] > .88f) hits++
+                    total++
+                }
+            }
+        }
+        return hits / total.coerceAtLeast(1).toFloat()
+    }
+
+    private fun clusterCenters(values: List<Float>, tolerance: Float): List<Float> {
+        val sorted = values.sorted()
+        val groups = mutableListOf<MutableList<Float>>()
+        for (v in sorted) {
+            if (groups.isEmpty() || abs(v - groups.last().average().toFloat()) > tolerance) groups += mutableListOf(v)
+            else groups.last() += v
+        }
+        return groups.map { it.average().toFloat() }
+    }
+
+    private fun median(values: List<Double>): Double {
+        val s = values.sorted()
+        return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2.0
+    }
+}
