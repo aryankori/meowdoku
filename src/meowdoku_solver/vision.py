@@ -36,7 +36,8 @@ def _cell_contours(image: np.ndarray) -> list[np.ndarray]:
     candidates: list[np.ndarray] = []
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour)
-        if 16 <= w <= 800 and 16 <= h <= 800 and 0.75 <= w / h <= 1.25 and w * h >= 300:
+        area = w * h
+        if 16 <= w <= 800 and 16 <= h <= 800 and 0.75 <= w / h <= 1.25 and area >= 300:
             candidates.append(contour)
     return candidates
 
@@ -60,11 +61,11 @@ def _infer_grid(contours: list[np.ndarray]) -> tuple[list[tuple[int, int, int, i
 
     widths = np.array([r[2] for r in rects], dtype=float)
     heights = np.array([r[3] for r in rects], dtype=float)
-    med_w, med_h = float(np.median(widths)), float(np.median(heights))
+    med_w = float(np.median(widths))
+    med_h = float(np.median(heights))
 
-    # Instruction-panel squares and other UI icons can also be saturated.
-    # Board cells form the dominant, tightly clustered square-size population,
-    # so use a narrower size band to exclude those unrelated UI elements.
+    # Dimension filtering removes most decorative UI elements, but real screenshots
+    # can still contain instruction-panel squares with almost identical dimensions.
     filtered = [
         r for r in rects
         if 0.84 * med_w <= r[2] <= 1.16 * med_w
@@ -73,41 +74,76 @@ def _infer_grid(contours: list[np.ndarray]) -> tuple[list[tuple[int, int, int, i
     if len(filtered) < 16:
         raise VisionError("Colored-cell detection was too noisy")
 
-    filtered.sort(key=lambda r: (r[1], r[0]))
-    centers = [(x + w / 2, y + h / 2) for x, y, w, h in filtered]
-    spacing = max(med_w, med_h) * 0.55
-    xgroups = _cluster_positions([x for x, _ in centers], spacing)
-    ygroups = _cluster_positions([y for _, y in centers], spacing)
+    centers = np.asarray([(x + w / 2, y + h / 2) for x, y, w, h in filtered], dtype=float)
+    spacing_tol = max(med_w, med_h) * 0.55
+    xgroups = _cluster_positions(centers[:, 0].tolist(), spacing_tol)
+    ygroups = _cluster_positions(centers[:, 1].tolist(), spacing_tol)
+    xcenters = [float(np.mean(centers[g, 0])) for g in xgroups]
+    ycenters = [float(np.mean(centers[g, 1])) for g in ygroups]
 
-    if len(xgroups) != len(ygroups) or not (4 <= len(xgroups) <= 15):
-        raise VisionError(f"Could not infer a square board size (x={len(xgroups)}, y={len(ygroups)})")
-    n = len(xgroups)
+    def windows(count: int, n: int) -> list[list[int]]:
+        return [list(range(i, i + n)) for i in range(count - n + 1)]
 
-    x_centers = [float(np.mean([centers[i][0] for i in g])) for g in xgroups]
-    y_centers = [float(np.mean([centers[i][1] for i in g])) for g in ygroups]
-    by_grid: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+    best_score = float("-inf")
+    best_n = 0
+    best_mapping: dict[tuple[int, int], tuple[int, int, int, int]] | None = None
+    max_n = min(15, len(xcenters), len(ycenters))
 
-    for rect, (cx, cy) in zip(filtered, centers):
-        col = int(np.argmin(np.abs(np.asarray(x_centers) - cx)))
-        row = int(np.argmin(np.abs(np.asarray(y_centers) - cy)))
-        if (row, col) in by_grid:
-            raise VisionError("Duplicate cell assignment while reconstructing grid")
-        by_grid[(row, col)] = rect
+    for n in range(4, max_n + 1):
+        for xi in windows(len(xcenters), n):
+            xs = [xcenters[i] for i in xi]
+            xdiff = np.diff(xs)
+            xstep = float(np.median(xdiff)) if n > 1 else med_w
+            if xstep <= 0 or (n > 1 and float(np.std(xdiff) / xstep) > 0.12):
+                continue
 
-    if len(by_grid) != n * n:
-        raise VisionError(f"Expected {n*n} cells, detected {len(by_grid)}")
+            for yi in windows(len(ycenters), n):
+                ys = [ycenters[i] for i in yi]
+                ydiff = np.diff(ys)
+                ystep = float(np.median(ydiff)) if n > 1 else med_h
+                if ystep <= 0 or (n > 1 and float(np.std(ydiff) / ystep) > 0.12):
+                    continue
 
-    return [by_grid[(r, c)] for r in range(n) for c in range(n)], n
+                radius = 0.38 * max(xstep, ystep)
+                mapping: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+                for row, cy in enumerate(ys):
+                    for col, cx in enumerate(xs):
+                        dist2 = (centers[:, 0] - cx) ** 2 + (centers[:, 1] - cy) ** 2
+                        idx = int(np.argmin(dist2))
+                        if float(np.sqrt(dist2[idx])) <= radius:
+                            mapping[(row, col)] = filtered[idx]
+
+                fill = len(mapping) / float(n * n)
+                if fill < 0.90:
+                    continue
+
+                regularity = 0.5 * (
+                    float(np.std(xdiff) / xstep) if n > 1 else 0.0
+                ) + 0.5 * (
+                    float(np.std(ydiff) / ystep) if n > 1 else 0.0
+                )
+                score = 5.0 * fill + 0.35 * n - 2.0 * regularity
+                if score > best_score:
+                    best_score = score
+                    best_n = n
+                    best_mapping = mapping
+
+    if best_mapping is None:
+        raise VisionError(
+            f"Could not infer a regular square board (x groups={len(xgroups)}, y groups={len(ygroups)})"
+        )
+
+    return [best_mapping[(r, c)] for r in range(best_n) for c in range(best_n)], best_n
 
 
 def _sample_cell(image: np.ndarray, rect: tuple[int, int, int, int]) -> np.ndarray:
     x, y, w, h = rect
-    px, py = max(2, int(w * 0.18)), max(2, int(h * 0.18))
+    pad_x, pad_y = max(2, int(w * 0.18)), max(2, int(h * 0.18))
     patches = [
-        image[y + py:y + h // 2 - 1, x + px:x + w // 2 - 1],
-        image[y + py:y + h // 2 - 1, x + w // 2 + 1:x + w - px],
-        image[y + h // 2 + 1:y + h - py, x + px:x + w // 2 - 1],
-        image[y + h // 2 + 1:y + h - py, x + w // 2 + 1:x + w - px],
+        image[y + pad_y:y + h // 2 - 1, x + pad_x:x + w // 2 - 1],
+        image[y + pad_y:y + h // 2 - 1, x + w // 2 + 1:x + w - pad_x],
+        image[y + h // 2 + 1:y + h - pad_y, x + pad_x:x + w // 2 - 1],
+        image[y + h // 2 + 1:y + h - pad_y, x + w // 2 + 1:x + w - pad_x],
     ]
     pixels = np.concatenate([p.reshape(-1, 3) for p in patches if p.size], axis=0)
     hsv = cv2.cvtColor(pixels.reshape(1, -1, 3).astype(np.uint8), cv2.COLOR_BGR2HSV).reshape(-1, 3)
@@ -144,6 +180,7 @@ def _x_score(image: np.ndarray, rect: tuple[int, int, int, int]) -> float:
 
 def detect_board(image: np.ndarray) -> DetectedBoard:
     rects, n = _infer_grid(_cell_contours(image))
+
     samples = np.vstack([_sample_cell(image, rect) for rect in rects]).astype(np.float32)
     labels, compactness = _kmeans_labels(samples, n)
     centers = [samples[labels == label].mean(axis=0) for label in range(n)]
@@ -153,11 +190,7 @@ def detect_board(image: np.ndarray) -> DetectedBoard:
 
     cat_scores = [_cat_score(image, rect) for rect in rects]
     x_scores = [_x_score(image, rect) for rect in rects]
-
-    # In these screenshots most marked cells contain a large white X, so the
-    # median X score is high. A relative-to-median threshold therefore fails.
-    # The game uses a very bright white X, while empty cells have almost none.
-    cat_cut = max(0.015, float(np.median(cat_scores) * 4.0))
+    cat_cut = 0.045
     x_cut = 0.50
 
     cats: set[Coord] = set()
@@ -170,12 +203,16 @@ def detect_board(image: np.ndarray) -> DetectedBoard:
             blocked.add((r, c))
 
     puzzle = Puzzle.from_lists(region_grid, cats=cats, blocked=blocked)
-    x0, y0 = min(x for x, _, _, _ in rects), min(y for _, y, _, _ in rects)
-    x1, y1 = max(x + w for x, _, w, _ in rects), max(y + h for _, y, _, h in rects)
+
+    x0 = min(x for x, _, _, _ in rects)
+    y0 = min(y for _, y, _, _ in rects)
+    x1 = max(x + w for x, _, w, _ in rects)
+    y1 = max(y + h for _, y, _, h in rects)
     centers_grid = tuple(
         tuple((x + w // 2, y + h // 2) for x, y, w, h in rects[r*n:(r+1)*n])
         for r in range(n)
     )
+
     norm = compactness / max(1.0, float(np.sum(np.var(samples, axis=0)) * len(samples)))
     confidence = float(max(0.0, min(1.0, 1.0 - norm)))
     return DetectedBoard(puzzle, (x0, y0, x1, y1), centers_grid, confidence)
