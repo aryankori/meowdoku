@@ -27,6 +27,7 @@ class ImageDetector {
     )
 
     fun detect(bitmap: Bitmap): DetectedBoard {
+        require(bitmap.width > 0 && bitmap.height > 0) { "Screenshot is empty" }
         val image = bitmap.copy(Bitmap.Config.ARGB_8888, false)
         val components = findColoredComponents(image)
         require(components.size >= 16) { "Could not find enough board cells" }
@@ -157,7 +158,8 @@ class ImageDetector {
                     if (!valid) continue
 
                     val regularity = ((xRegularity + yRegularity) / 2.0).toFloat()
-                    val score = 5f + .35f * n - 2f * regularity
+                    val sizeBonus = n.toFloat() / 15f
+                    val score = 5f + sizeBonus - 2f * regularity
                     if (score > bestScore) {
                         bestScore = score
                         bestN = n
@@ -225,7 +227,7 @@ class ImageDetector {
             }
             val cw = (maxX - minX + 1) * step
             val ch = (maxY - minY + 1) * step
-            if (cw in 40..140 && ch in 40..140 && count > 250) {
+            if (cw in 24..400 && ch in 24..400 && count > 80) {
                 out += Component(minX * step, minY * step, cw, ch)
             }
         }
@@ -261,7 +263,7 @@ class ImageDetector {
         while (centers.size < k) centers += samples[centers.size].copyOf()
         repeat(8) {
             val groups = Array(k) { mutableListOf<IntArray>() }
-            samples.forEach { s -> groups[nearestPalette(s, centers)] += s }
+            samples.forEach { s -> groups[nearestPalette(s, centers.toList())] += s }
             for (i in 0 until k) if (groups[i].isNotEmpty()) {
                 centers[i] = intArrayOf(
                     groups[i].map { it[0] }.average().toInt(),
@@ -292,7 +294,8 @@ class ImageDetector {
         val x1 = c.left + (c.width * .85f).toInt()
         val y0 = c.top + (c.height * .15f).toInt()
         val y1 = c.top + (c.height * .85f).toInt()
-        for (y in y0 until y1 step 2) for (x in x0 until x1 step 2) {
+        val step = maxOf(1, c.width / 60)
+        for (y in y0 until y1 step step) for (x in x0 until x1 step step) {
             val p = bitmap.getPixel(x, y)
             val gray = Color.red(p) * .299 + Color.green(p) * .587 + Color.blue(p) * .114
             if (gray < 75) dark++
@@ -307,12 +310,13 @@ class ImageDetector {
         val cx = c.left + c.width / 2f
         val cy = c.top + c.height / 2f
         val band = c.width * .10f
-        for (i in -20..20) {
-            val t = i / 20f
+        val samples = 24
+        for (i in -samples..samples) {
+            val t = i / samples.toFloat()
             for (diag in -1..1) {
                 val xA = (cx + t * c.width * .30f).toInt()
                 val yA = (cy + t * c.height * .30f + diag * band * .12f).toInt()
-                val xB = (cx + t * c.width * .30f).toInt()
+                val xB = xA
                 val yB = (cy - t * c.height * .30f + diag * band * .12f).toInt()
                 for ((x, y) in arrayOf(xA to yA, xB to yB)) {
                     val p = bitmap.getPixel(x.coerceIn(0, bitmap.width - 1), y.coerceIn(0, bitmap.height - 1))
