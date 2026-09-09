@@ -11,6 +11,7 @@ class ImageDetector {
         val puzzle: Puzzle,
         val centers: List<List<Pair<Float, Float>>>,
         val confidence: Float,
+        val cellConfidence: List<List<Float>>,
     )
 
     fun detect(bitmap: Bitmap): DetectedBoard {
@@ -20,9 +21,6 @@ class ImageDetector {
 
         val medW = median(components.map { it.width.toDouble() }).toFloat()
         val medH = median(components.map { it.height.toDouble() }).toFloat()
-        // UI controls and decorative saturated elements can be larger/smaller than cells.
-        // Keep components close to the dominant cell dimensions so they cannot create
-        // extra grid rows/columns.
         val filtered = components.filter {
             it.width in (medW * .84f)..(medW * 1.16f) &&
                 it.height in (medH * .84f)..(medH * 1.16f)
@@ -47,20 +45,45 @@ class ImageDetector {
         val regions = Array(n) { r -> IntArray(n) { c -> nearestPalette(samples[r * n + c], palette) } }
         val cats = mutableSetOf<Coord>()
         val blocked = mutableSetOf<Coord>()
-        // On screenshots where most cells already have X marks, the median-relative
-        // threshold collapses. A fixed hit ratio is more stable for this UI.
+        val cellConfidence = Array(n) { MutableList(n) { 0f } }
         val xCut = .50f
+        val geometricConfidence = Array(n) { r -> FloatArray(n) {
+            val cell = grid[r][it]!!
+            val dw = abs(cell.width - medW) / medW.coerceAtLeast(1f)
+            val dh = abs(cell.height - medH) / medH.coerceAtLeast(1f)
+            clamp01(1f - (dw + dh) / 2f)
+        } }
+
         for (r in 0 until n) for (c in 0 until n) {
+            val idx = r * n + c
             val cell = grid[r][c]!!
             val cat = catScore(image, cell)
             val cross = xScore(image, cell)
+            val markConfidence = when {
+                cat > .045f -> clamp01((cat - .045f) / .18f)
+                cross > xCut -> clamp01((cross - xCut) / .42f)
+                else -> clamp01(1f - maxOf(cat / .045f, cross / xCut) * .65f)
+            }
             if (cat > .045f) cats += Coord(r, c)
             else if (cross > xCut) blocked += Coord(r, c)
+
+            val colorConfidence = paletteConfidence(samples[idx], palette)
+            cellConfidence[r][c] = geometricConfidence[r][c] * .30f +
+                colorConfidence * .45f + markConfidence * .25f
         }
 
         val puzzle = Puzzle(regions, cats, blocked)
         val centers = ys.map { y -> xs.map { x -> x to y } }
-        return DetectedBoard(puzzle, centers, .92f)
+        val flatConfidence = cellConfidence.flatMap { it }
+        val average = flatConfidence.average().toFloat()
+        val minimum = flatConfidence.minOrNull() ?: 0f
+        val confidence = clamp01(average * .75f + minimum * .25f)
+        return DetectedBoard(
+            puzzle = puzzle,
+            centers = centers,
+            confidence = confidence,
+            cellConfidence = cellConfidence.map { it.toList() },
+        )
     }
 
     private data class Component(val left: Int, val top: Int, val width: Int, val height: Int) {
@@ -127,7 +150,12 @@ class ImageDetector {
 
     private fun sampleColor(bitmap: Bitmap, c: Component): IntArray {
         val points = listOf(.25f to .25f, .75f to .25f, .25f to .75f, .75f to .75f)
-        val colors = points.map { (px, py) -> bitmap.getPixel((c.left + c.width * px).toInt(), (c.top + c.height * py).toInt()) }
+        val colors = points.map { (px, py) ->
+            bitmap.getPixel(
+                (c.left + c.width * px).toInt().coerceIn(0, bitmap.width - 1),
+                (c.top + c.height * py).toInt().coerceIn(0, bitmap.height - 1),
+            )
+        }
         return intArrayOf(
             colors.map(Color::red).average().toInt(),
             colors.map(Color::green).average().toInt(),
@@ -158,6 +186,12 @@ class ImageDetector {
 
     private fun nearestPalette(sample: IntArray, palette: List<IntArray>): Int =
         palette.indices.minByOrNull { distance(sample, palette[it]) }!!
+
+    private fun paletteConfidence(sample: IntArray, palette: List<IntArray>): Float {
+        val distances = palette.map { distance(sample, it) }.sorted()
+        if (distances.size < 2) return 0.5f
+        return clamp01((distances[1] - distances[0]) / distances[1].coerceAtLeast(1f))
+    }
 
     private fun distance(a: IntArray, b: IntArray): Float =
         sqrt((0..2).sumOf { (a[it] - b[it]).toDouble().pow(2.0) }).toFloat()
@@ -217,4 +251,6 @@ class ImageDetector {
         val s = values.sorted()
         return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2.0
     }
+
+    private fun clamp01(value: Float): Float = value.coerceIn(0f, 1f)
 }
