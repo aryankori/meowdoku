@@ -14,6 +14,18 @@ class ImageDetector {
         val cellConfidence: List<List<Float>>,
     )
 
+    private data class Component(val left: Int, val top: Int, val width: Int, val height: Int) {
+        val cx = left + width / 2f
+        val cy = top + height / 2f
+    }
+
+    private data class GridSelection(
+        val components: List<Component>,
+        val size: Int,
+        val xCenters: List<Float>,
+        val yCenters: List<Float>,
+    )
+
     fun detect(bitmap: Bitmap): DetectedBoard {
         val image = bitmap.copy(Bitmap.Config.ARGB_8888, false)
         val components = findColoredComponents(image)
@@ -25,30 +37,21 @@ class ImageDetector {
             it.width in (medW * .84f)..(medW * 1.16f) &&
                 it.height in (medH * .84f)..(medH * 1.16f)
         }
-        val tolerance = maxOf(medW, medH) * .55f
-        val xs = clusterCenters(filtered.map { it.cx }, tolerance)
-        val ys = clusterCenters(filtered.map { it.cy }, tolerance)
-        require(xs.size == ys.size && xs.size in 4..15) { "Could not infer square board size" }
-        val n = xs.size
+        require(filtered.size >= 16) { "Colored-cell detection was too noisy" }
 
-        val grid = Array(n) { arrayOfNulls<Component>(n) }
-        for (cell in filtered) {
-            val c = xs.indices.minByOrNull { abs(xs[it] - cell.cx) }!!
-            val r = ys.indices.minByOrNull { abs(ys[it] - cell.cy) }!!
-            require(grid[r][c] == null) { "Duplicate board-cell assignment" }
-            grid[r][c] = cell
-        }
-        require(grid.all { row -> row.all { it != null } }) { "Missing cells in board grid" }
+        val selection = inferGrid(filtered, medW, medH)
+        val n = selection.size
+        val grid = selection.components
 
-        val samples = Array(n * n) { idx -> sampleColor(image, grid[idx / n][idx % n]!!) }
+        val samples = Array(n * n) { idx -> sampleColor(image, grid[idx]) }
         val palette = clusterPalette(samples, n)
         val regions = Array(n) { r -> IntArray(n) { c -> nearestPalette(samples[r * n + c], palette) } }
         val cats = mutableSetOf<Coord>()
         val blocked = mutableSetOf<Coord>()
         val cellConfidence = Array(n) { MutableList(n) { 0f } }
-        val xCut = .50f
+
         val geometricConfidence = Array(n) { r -> FloatArray(n) {
-            val cell = grid[r][it]!!
+            val cell = grid[r * n + it]
             val dw = abs(cell.width - medW) / medW.coerceAtLeast(1f)
             val dh = abs(cell.height - medH) / medH.coerceAtLeast(1f)
             clamp01(1f - (dw + dh) / 2f)
@@ -56,16 +59,16 @@ class ImageDetector {
 
         for (r in 0 until n) for (c in 0 until n) {
             val idx = r * n + c
-            val cell = grid[r][c]!!
+            val cell = grid[idx]
             val cat = catScore(image, cell)
             val cross = xScore(image, cell)
             val markConfidence = when {
                 cat > .045f -> clamp01((cat - .045f) / .18f)
-                cross > xCut -> clamp01((cross - xCut) / .42f)
-                else -> clamp01(1f - maxOf(cat / .045f, cross / xCut) * .65f)
+                cross > .50f -> clamp01((cross - .50f) / .42f)
+                else -> clamp01(1f - maxOf(cat / .045f, cross / .50f) * .65f)
             }
             if (cat > .045f) cats += Coord(r, c)
-            else if (cross > xCut) blocked += Coord(r, c)
+            else if (cross > .50f) blocked += Coord(r, c)
 
             val colorConfidence = paletteConfidence(samples[idx], palette)
             cellConfidence[r][c] = geometricConfidence[r][c] * .30f +
@@ -73,7 +76,7 @@ class ImageDetector {
         }
 
         val puzzle = Puzzle(regions, cats, blocked)
-        val centers = ys.map { y -> xs.map { x -> x to y } }
+        val centers = selection.yCenters.map { y -> selection.xCenters.map { x -> x to y } }
         val flatConfidence = cellConfidence.flatMap { it }
         val average = flatConfidence.average().toFloat()
         val minimum = flatConfidence.minOrNull() ?: 0f
@@ -86,9 +89,89 @@ class ImageDetector {
         )
     }
 
-    private data class Component(val left: Int, val top: Int, val width: Int, val height: Int) {
-        val cx = left + width / 2f
-        val cy = top + height / 2f
+    private fun inferGrid(
+        filtered: List<Component>,
+        medW: Float,
+        medH: Float,
+    ): GridSelection {
+        val centers = filtered.map { it.cx to it.cy }
+        val spacingTolerance = maxOf(medW, medH) * .55f
+        val xCenters = clusterCenters(centers.map { it.first }, spacingTolerance)
+        val yCenters = clusterCenters(centers.map { it.second }, spacingTolerance)
+        val maxN = minOf(15, xCenters.size, yCenters.size)
+
+        var bestScore = Float.NEGATIVE_INFINITY
+        var bestN = 0
+        var bestIndices: IntArray? = null
+        var bestX = emptyList<Float>()
+        var bestY = emptyList<Float>()
+
+        for (n in 4..maxN) {
+            for (xStart in 0..(xCenters.size - n)) {
+                val xs = xCenters.subList(xStart, xStart + n)
+                val xDiffs = diffs(xs)
+                val xStep = if (n > 1) median(xDiffs) else medW.toDouble()
+                if (xStep <= 0.0) continue
+                val xRegularity = if (n > 1) stddev(xDiffs) / xStep else 0.0
+                if (xRegularity > .12) continue
+
+                for (yStart in 0..(yCenters.size - n)) {
+                    val ys = yCenters.subList(yStart, yStart + n)
+                    val yDiffs = diffs(ys)
+                    val yStep = if (n > 1) median(yDiffs) else medH.toDouble()
+                    if (yStep <= 0.0) continue
+                    val yRegularity = if (n > 1) stddev(yDiffs) / yStep else 0.0
+                    if (yRegularity > .12) continue
+
+                    val radius = .38f * maxOf(xStep, yStep).toFloat()
+                    val chosen = IntArray(n * n) { -1 }
+                    val used = BooleanArray(filtered.size)
+                    var valid = true
+
+                    for (r in 0 until n) {
+                        for (c in 0 until n) {
+                            val targetX = xs[c]
+                            val targetY = ys[r]
+                            var bestIndex = -1
+                            var bestDistance = Float.POSITIVE_INFINITY
+                            for (i in filtered.indices) {
+                                if (used[i]) continue
+                                val dx = centers[i].first - targetX
+                                val dy = centers[i].second - targetY
+                                val distance = sqrt(dx * dx + dy * dy)
+                                if (distance < bestDistance) {
+                                    bestDistance = distance
+                                    bestIndex = i
+                                }
+                            }
+                            if (bestIndex < 0 || bestDistance > radius) {
+                                valid = false
+                                break
+                            }
+                            chosen[r * n + c] = bestIndex
+                            used[bestIndex] = true
+                        }
+                        if (!valid) break
+                    }
+                    if (!valid) continue
+
+                    val regularity = ((xRegularity + yRegularity) / 2.0).toFloat()
+                    val score = 5f + .35f * n - 2f * regularity
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestN = n
+                        bestIndices = chosen
+                        bestX = xs.toList()
+                        bestY = ys.toList()
+                    }
+                }
+            }
+        }
+
+        require(bestIndices != null && bestN >= 4) {
+            "Could not infer a regular square board (x groups=${xCenters.size}, y groups=${yCenters.size})"
+        }
+        return GridSelection(bestIndices!!.map { filtered[it] }, bestN, bestX, bestY)
     }
 
     private fun findColoredComponents(bitmap: Bitmap): List<Component> {
@@ -149,9 +232,6 @@ class ImageDetector {
     }
 
     private fun sampleColor(bitmap: Bitmap, c: Component): IntArray {
-        // X marks run along both diagonals, while cats occupy the cell center.
-        // Sample a broad inner ring and take channel medians so either decoration
-        // cannot dominate the underlying territory colour.
         val points = listOf(
             .16f to .22f, .28f to .14f, .50f to .14f, .72f to .14f, .84f to .22f,
             .14f to .50f, .86f to .50f,
@@ -255,9 +335,22 @@ class ImageDetector {
         return groups.map { it.average().toFloat() }
     }
 
+    private fun diffs(values: List<Float>): List<Double> =
+        values.zipWithNext { a, b -> (b - a).toDouble() }
+
     private fun median(values: List<Double>): Double {
         val s = values.sorted()
-        return if (s.size % 2 == 1) s[s.size / 2] else (s[s.size / 2 - 1] + s[s.size / 2]) / 2.0
+        return when {
+            s.isEmpty() -> 0.0
+            s.size % 2 == 1 -> s[s.size / 2]
+            else -> (s[s.size / 2 - 1] + s[s.size / 2]) / 2.0
+        }
+    }
+
+    private fun stddev(values: List<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val mean = values.average()
+        return sqrt(values.map { (it - mean).pow(2.0) }.average())
     }
 
     private fun channelMedian(values: List<Int>): Int {
