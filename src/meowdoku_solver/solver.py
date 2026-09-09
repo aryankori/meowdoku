@@ -16,9 +16,6 @@ class _Search:
     def __init__(self, puzzle: Puzzle) -> None:
         self.puzzle = puzzle
         self.n = puzzle.size
-        self.all_rows = set(range(self.n))
-        self.all_cols = set(range(self.n))
-        self.all_regions = set(range(self.n))
         self.solutions: list[tuple[Coord, ...]] = []
         self.nodes = 0
 
@@ -26,74 +23,106 @@ class _Search:
         used_rows = {r for r, _ in self.puzzle.cats}
         used_cols = {c for _, c in self.puzzle.cats}
         used_regions = {self.puzzle.region_at(r, c) for r, c in self.puzzle.cats}
-        return used_rows, used_cols, used_regions, set(self.puzzle.cats)
+        placements = set(self.puzzle.cats)
+        return used_rows, used_cols, used_regions, placements
 
-    def candidates(self, used_rows: set[int], used_cols: set[int], used_regions: set[int], placements: set[Coord]) -> set[Coord]:
-        candidates: set[Coord] = set()
+    def candidates(
+        self,
+        used_rows: set[int],
+        used_cols: set[int],
+        used_regions: set[int],
+        placements: set[Coord],
+    ) -> set[Coord]:
+        result: set[Coord] = set()
         for r in range(self.n):
             if r in used_rows:
                 continue
             for c in range(self.n):
                 if c in used_cols:
                     continue
+                cell = (r, c)
+                if cell in self.puzzle.blocked:
+                    continue
                 region = self.puzzle.region_at(r, c)
-                if region in used_regions or (r, c) in self.puzzle.blocked:
+                if region in used_regions:
                     continue
                 if self.puzzle.neighbors(r, c) & placements:
                     continue
-                candidates.add((r, c))
-        return candidates
+                result.add(cell)
+        return result
 
-    def choose_cell(self, candidates: set[Coord]) -> Coord | None:
-        if not candidates:
-            return None
-        def score(cell: Coord) -> tuple[int, int, int]:
-            r, c = cell
-            region = self.puzzle.region_at(r, c)
-            rp = sum(rr == r for rr, _ in candidates)
-            cp = sum(cc == c for _, cc in candidates)
-            gp = sum(self.puzzle.region_at(rr, cc) == region for rr, cc in candidates)
-            return (min(rp, cp, gp), rp + cp + gp, r * self.n + c)
-        return min(candidates, key=score)
-
-    def search(self, used_rows: set[int], used_cols: set[int], used_regions: set[int], placements: set[Coord]) -> None:
+    def search(
+        self,
+        used_rows: set[int],
+        used_cols: set[int],
+        used_regions: set[int],
+        placements: set[Coord],
+    ) -> None:
         self.nodes += 1
+        if len(self.solutions) >= 2:
+            return
         if len(used_rows) == self.n:
             self.solutions.append(tuple(sorted(placements)))
             return
-        if len(self.solutions) >= 2:
-            return
+
         candidates = self.candidates(used_rows, used_cols, used_regions, placements)
         if not candidates:
             return
-        forced = self.find_forced(candidates, used_rows, used_cols, used_regions)
-        if forced is not None:
-            r, c = forced
-            self.search(used_rows | {r}, used_cols | {c}, used_regions | {self.puzzle.region_at(r, c)}, placements | {forced})
-            return
-        cell = self.choose_cell(candidates)
-        assert cell is not None
-        r, c = cell
-        self.search(used_rows | {r}, used_cols | {c}, used_regions | {self.puzzle.region_at(r, c)}, placements | {cell})
 
-    def find_forced(self, candidates: set[Coord], used_rows: set[int], used_cols: set[int], used_regions: set[int]) -> Coord | None:
-        for r in self.all_rows - used_rows:
-            cells = [cell for cell in candidates if cell[0] == r]
-            if len(cells) == 1:
-                return cells[0]
-        for c in self.all_cols - used_cols:
-            cells = [cell for cell in candidates if cell[1] == c]
-            if len(cells) == 1:
-                return cells[0]
-        for region in self.all_regions - used_regions:
-            cells = [cell for cell in candidates if self.puzzle.region_at(*cell) == region]
-            if len(cells) == 1:
-                return cells[0]
-        return None
+        # Treat every unfinished row, column, and region as a CSP unit. If one
+        # unit has no legal location, this branch is dead. Otherwise branch on
+        # the smallest unit (MRV), which gives actual backtracking rather than
+        # committing to one arbitrary candidate.
+        units: list[tuple[int, list[Coord]]] = []
+        for r in range(self.n):
+            if r not in used_rows:
+                options = [cell for cell in candidates if cell[0] == r]
+                if not options:
+                    return
+                units.append((0, options))
+        for c in range(self.n):
+            if c not in used_cols:
+                options = [cell for cell in candidates if cell[1] == c]
+                if not options:
+                    return
+                units.append((1, options))
+        for region in range(self.n):
+            if region not in used_regions:
+                options = [cell for cell in candidates if self.puzzle.region_at(*cell) == region]
+                if not options:
+                    return
+                units.append((2, options))
+
+        _, options = min(units, key=lambda item: (len(item[1]), item[0]))
+        options.sort(key=lambda cell: self._cell_pressure(cell, candidates))
+        for cell in options:
+            r, c = cell
+            region = self.puzzle.region_at(r, c)
+            self.search(
+                used_rows | {r},
+                used_cols | {c},
+                used_regions | {region},
+                placements | {cell},
+            )
+            if len(self.solutions) >= 2:
+                return
+
+    def _cell_pressure(self, cell: Coord, candidates: set[Coord]) -> tuple[int, int, int, int]:
+        r, c = cell
+        region = self.puzzle.region_at(r, c)
+        row_options = sum(rr == r for rr, _ in candidates)
+        col_options = sum(cc == c for _, cc in candidates)
+        region_options = sum(self.puzzle.region_at(rr, cc) == region for rr, cc in candidates)
+        return (
+            min(row_options, col_options, region_options),
+            row_options + col_options + region_options,
+            r,
+            c,
+        )
 
 
 def solve(puzzle: Puzzle, *, require_unique: bool = True) -> SolveResult:
-    """Solve using exact constraint search; stop after two solutions."""
+    """Solve a puzzle with exact constraint search and stop after two solutions."""
     search = _Search(puzzle)
     search.search(*search.initial_state())
     if not search.solutions:
