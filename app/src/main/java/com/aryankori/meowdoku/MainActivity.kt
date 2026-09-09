@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -100,17 +101,22 @@ private fun MeowdokuApp(initialUri: Uri?) {
         status = "Detecting board…"
         scope.launch {
             try {
-                val (board, result) = withContext(Dispatchers.Default) {
-                    val board = ImageDetector().detect(current)
-                    board to Solver(board.puzzle).solve()
-                }
+                val board = withContext(Dispatchers.Default) { ImageDetector().detect(current) }
                 detected = board
-                solved = result
-                status = "Solved ${board.puzzle.size}×${board.puzzle.size} board"
+                status = "Board detected: ${board.puzzle.size}×${board.puzzle.size}. Solving…"
+                try {
+                    val result = withContext(Dispatchers.Default) { Solver(board.puzzle).solve() }
+                    solved = result
+                    status = "Solved ${board.puzzle.size}×${board.puzzle.size} board"
+                } catch (e: Exception) {
+                    solved = null
+                    reviewing = true
+                    status = "Detected the board, but solving failed. Review the marked cells."
+                }
             } catch (e: Exception) {
                 detected = null
                 solved = null
-                status = "Could not solve: ${e.message ?: "unknown error"}"
+                status = "Could not detect board: ${e.message ?: "unknown error"}"
             } finally {
                 solving = false
             }
@@ -128,8 +134,9 @@ private fun MeowdokuApp(initialUri: Uri?) {
         }
         try {
             val puzzle = Puzzle(board.puzzle.regions, cats, blocked)
+            val result = Solver(puzzle).solve()
             detected = board.copy(puzzle = puzzle)
-            solved = Solver(puzzle).solve()
+            solved = result
             status = "Board corrected and re-solved"
         } catch (e: Exception) {
             status = "Correction rejected: ${e.message ?: "invalid board"}"
@@ -177,11 +184,15 @@ private fun MeowdokuApp(initialUri: Uri?) {
             }
 
             detected?.let { board ->
+                val minCellConfidence = board.cellConfidence.flatten().minOrNull() ?: board.confidence
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Recognition", style = MaterialTheme.typography.titleMedium)
-                        Text("${board.puzzle.size}×${board.puzzle.size} • confidence ${(board.confidence * 100).toInt()}%")
+                        Text("${board.puzzle.size}×${board.puzzle.size} • overall ${(board.confidence * 100).toInt()}% • weakest cell ${(minCellConfidence * 100).toInt()}%")
                         Text("${board.puzzle.cats.size} cats • ${board.puzzle.blocked.size} X marks")
+                        if (board.confidence < .70f || minCellConfidence < .55f) {
+                            Text("Low-confidence recognition detected. Review the cells before tapping in the game.")
+                        }
                         Button(onClick = { reviewing = !reviewing }) {
                             Text(if (reviewing) "Finish review" else "Review / correct cells")
                         }
@@ -226,7 +237,7 @@ private fun BoardReview(puzzle: Puzzle, onCellClick: (Coord) -> Unit) {
                     Button(
                         onClick = { onCellClick(cell) },
                         modifier = Modifier.weight(1f).height(42.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        contentPadding = PaddingValues(0.dp),
                     ) { Text(label) }
                 }
             }
