@@ -171,6 +171,109 @@ class ImageDetector {
             }
         }
 
+        // Some phone screenshots clip the final board row under the bottom edge.
+        // If one axis has exactly one more lattice position than the other, recover
+        // that row/column geometrically and sample its still-visible pixels directly.
+        if (xCenters.size == yCenters.size + 1 && yCenters.size >= 4) {
+            val n = xCenters.size
+            val xs = xCenters
+            val step = median(diffs(yCenters)).toFloat()
+            val candidates = listOf(
+                yCenters.first() - step,
+                yCenters.last() + step,
+            )
+            for (missingY in candidates) {
+                val ys = if (missingY < yCenters.first()) listOf(missingY) + yCenters else yCenters + missingY
+                val components = mutableListOf<Component>()
+                var valid = true
+                for (r in ys.indices) {
+                    for (c in xs.indices) {
+                        val targetX = xs[c]
+                        val targetY = ys[r]
+                        var bestIndex = -1
+                        var bestDistance = Float.POSITIVE_INFINITY
+                        for (i in filtered.indices) {
+                            val dx = centers[i].first - targetX
+                            val dy = centers[i].second - targetY
+                            val distance = sqrt(dx * dx + dy * dy)
+                            if (distance < bestDistance) {
+                                bestDistance = distance
+                                bestIndex = i
+                            }
+                        }
+                        val isSynthetic = abs(targetY - yCenters.first()) > step * .45f &&
+                            abs(targetY - yCenters.last()) > step * .45f
+                        if (bestDistance <= .38f * maxOf(medW, medH) && !isSynthetic) {
+                            components += filtered[bestIndex]
+                        } else if (isSynthetic) {
+                            components += Component(
+                                left = (targetX - medW / 2f).toInt(),
+                                top = (targetY - medH / 2f).toInt(),
+                                width = medW.toInt().coerceAtLeast(1),
+                                height = medH.toInt().coerceAtLeast(1),
+                            )
+                        } else {
+                            valid = false
+                            break
+                        }
+                    }
+                    if (!valid) break
+                }
+                if (valid) {
+                    return GridSelection(components, n, xs, ys)
+                }
+            }
+        }
+
+        if (yCenters.size == xCenters.size + 1 && xCenters.size >= 4) {
+            val n = yCenters.size
+            val ys = yCenters
+            val step = median(diffs(xCenters)).toFloat()
+            val candidates = listOf(
+                xCenters.first() - step,
+                xCenters.last() + step,
+            )
+            for (missingX in candidates) {
+                val xs = if (missingX < xCenters.first()) listOf(missingX) + xCenters else xCenters + missingX
+                val components = mutableListOf<Component>()
+                var valid = true
+                for (r in ys.indices) {
+                    for (c in xs.indices) {
+                        val targetX = xs[c]
+                        val targetY = ys[r]
+                        var bestIndex = -1
+                        var bestDistance = Float.POSITIVE_INFINITY
+                        for (i in filtered.indices) {
+                            val dx = centers[i].first - targetX
+                            val dy = centers[i].second - targetY
+                            val distance = sqrt(dx * dx + dy * dy)
+                            if (distance < bestDistance) {
+                                bestDistance = distance
+                                bestIndex = i
+                            }
+                        }
+                        val isSynthetic = abs(targetX - xCenters.first()) > step * .45f &&
+                            abs(targetX - xCenters.last()) > step * .45f
+                        if (bestDistance <= .38f * maxOf(medW, medH) && !isSynthetic) {
+                            components += filtered[bestIndex]
+                        } else if (isSynthetic) {
+                            components += Component(
+                                left = (targetX - medW / 2f).toInt(),
+                                top = (targetY - medH / 2f).toInt(),
+                                width = medW.toInt().coerceAtLeast(1),
+                                height = medH.toInt().coerceAtLeast(1),
+                            )
+                        } else {
+                            valid = false
+                            break
+                        }
+                    }
+                    if (!valid) break
+                }
+                if (valid) return GridSelection(components, n, xs, ys)
+            }
+        }
+
         require(bestIndices != null && bestN >= 4) {
             "Could not infer a regular square board (x groups=${xCenters.size}, y groups=${yCenters.size})"
         }
@@ -247,32 +350,70 @@ class ImageDetector {
                 (c.top + c.height * py).toInt().coerceIn(0, bitmap.height - 1),
             )
         }
+        val saturated = colors.filter { color ->
+            val hsv = FloatArray(3)
+            Color.colorToHSV(color, hsv)
+            hsv[1] > .20f && hsv[2] > .35f && hsv[2] < .99f
+        }
+        val usable = if (saturated.size >= 6) saturated else colors
         return intArrayOf(
-            channelMedian(colors.map(Color::red)),
-            channelMedian(colors.map(Color::green)),
-            channelMedian(colors.map(Color::blue)),
+            channelMedian(usable.map(Color::red)),
+            channelMedian(usable.map(Color::green)),
+            channelMedian(usable.map(Color::blue)),
         )
     }
 
     private fun clusterPalette(samples: Array<IntArray>, k: Int): Array<IntArray> {
         val centers = mutableListOf<IntArray>()
-        for (sample in samples) {
-            val nearest = if (centers.isEmpty()) Float.POSITIVE_INFINITY else centers.minOf { distance(it, sample) }
-            if (centers.isEmpty() || (nearest > 32f && centers.size < k)) centers += sample.copyOf()
+        // Farthest-point seeding avoids duplicate/empty palette entries when some
+        // colors are much more common than others (the previous greedy seeding could
+        // leave a region ID unused, making Puzzle validation fail).
+        centers += samples.maxByOrNull { saturationScore(it) }?.copyOf() ?: samples[0].copyOf()
+        while (centers.size < k) {
+            val next = samples.maxByOrNull { sample ->
+                centers.minOf { distance(sample, it) }
+            } ?: break
+            if (centers.none { distance(it, next) < 8f }) centers += next.copyOf() else break
         }
-        while (centers.size < k) centers += samples[centers.size].copyOf()
-        repeat(8) {
+        while (centers.size < k) {
+            val candidate = samples[centers.size % samples.size]
+            centers += candidate.copyOf()
+        }
+
+        repeat(12) {
             val groups = Array(k) { mutableListOf<IntArray>() }
             samples.forEach { s -> groups[nearestPalette(s, centers.toList())] += s }
-            for (i in 0 until k) if (groups[i].isNotEmpty()) {
-                centers[i] = intArrayOf(
-                    groups[i].map { it[0] }.average().toInt(),
-                    groups[i].map { it[1] }.average().toInt(),
-                    groups[i].map { it[2] }.average().toInt(),
-                )
+            for (i in 0 until k) {
+                if (groups[i].isNotEmpty()) {
+                    centers[i] = intArrayOf(
+                        groups[i].map { it[0] }.average().toInt(),
+                        groups[i].map { it[1] }.average().toInt(),
+                        groups[i].map { it[2] }.average().toInt(),
+                    )
+                } else {
+                    val replacement = samples.maxByOrNull { sample ->
+                        centers.minOf { distance(sample, it) }
+                    }
+                    if (replacement != null) centers[i] = replacement.copyOf()
+                }
             }
         }
+
+        // Guarantee that every region ID 0..k-1 is represented by at least one
+        // sample. This is a safety net for visually similar colors.
+        val used = BooleanArray(k)
+        samples.forEach { used[nearestPalette(it, centers.toList())] = true }
+        for (i in 0 until k) if (!used[i]) {
+            val replacement = samples.maxByOrNull { sample -> centers.minOf { distance(sample, it) } }
+            if (replacement != null) centers[i] = replacement.copyOf()
+        }
         return centers.toTypedArray()
+    }
+
+    private fun saturationScore(rgb: IntArray): Float {
+        val hsv = FloatArray(3)
+        Color.RGBToHSV(rgb[0], rgb[1], rgb[2], hsv)
+        return hsv[1]
     }
 
     private fun nearestPalette(sample: IntArray, palette: List<IntArray>): Int =
@@ -296,7 +437,7 @@ class ImageDetector {
         val y1 = c.top + (c.height * .85f).toInt()
         val step = maxOf(1, c.width / 60)
         for (y in y0 until y1 step step) for (x in x0 until x1 step step) {
-            val p = bitmap.getPixel(x, y)
+            val p = bitmap.getPixel(x.coerceIn(0, bitmap.width - 1), y.coerceIn(0, bitmap.height - 1))
             val gray = Color.red(p) * .299 + Color.green(p) * .587 + Color.blue(p) * .114
             if (gray < 75) dark++
             total++
