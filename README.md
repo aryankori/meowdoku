@@ -44,9 +44,9 @@ Coordinates are 1-based row/column positions.
 
 ## Native Android MVP
 
-The repository now contains a native Android app under `app/`.
+The repository contains a native Android app under `app/`.
 
-It currently supports:
+It supports:
 
 - importing a screenshot with the Android image picker;
 - receiving an image through the Android share sheet;
@@ -57,13 +57,17 @@ It currently supports:
 - recognition and solving on `Dispatchers.Default`, keeping the Compose UI responsive;
 - a board review mode for correcting detected cat/X cells before re-solving.
 
-In review mode, tap a cell to cycle `empty → cat → X → empty`. Invalid corrections are rejected by the same puzzle constraints used by the solver.
+In review mode, tap a cell to cycle `empty → cat → X → empty`. Invalid corrections are rejected by the same puzzle constraints used by the solver. If the solver cannot produce a solution from the first recognition pass, the detected board is now retained and review mode opens automatically instead of discarding the detection.
+
+### Recognition confidence
+
+The Android detector now reports an overall confidence and a weakest-cell confidence. Confidence combines cell geometry, separation between the inferred colour palette entries, and the confidence of the cat/X/empty classification. Cells with ambiguous recognition can therefore be reviewed before the user taps the result into the game.
+
+Colour sampling was also changed to a median over an inner ring around each cell rather than a few diagonal points. That makes the inferred region colour substantially less sensitive to the game's large white X marks and to centered cat artwork.
 
 Open the project in a current Android Studio and sync it. The build is configured for Android Gradle Plugin 9.4.0, Kotlin 2.4.20, compile/target SDK 37, and Compose BOM 2026.08.00.
 
 The Android detector intentionally avoids OpenCV/ML runtime dependencies for the first APK. It is based on the flat coloured-cell UI visible in the supplied screenshots, so we can calibrate recognition before making the APK heavier.
-
-The detector was hardened against saturated non-board UI elements and dense X-marked boards: cell components are filtered around the dominant cell dimensions, and X detection uses a fixed geometric hit-ratio threshold rather than a median-relative threshold.
 
 ## Continuous integration
 
@@ -79,7 +83,7 @@ PYTHONPATH=src python -m meowdoku_solver.cli examples/puzzle.json
 
 The solver uses real constraint backtracking with MRV over unfinished rows, columns and regions, and stops after two complete solutions so it can distinguish unique from ambiguous boards. The earlier prototype was corrected so it actually backtracks instead of committing to one arbitrary candidate.
 
-Python regression tests currently pass with `4 passed`. The native Kotlin model/solver was also compiled locally against the same 4×4 regression puzzle. Full Android packaging is covered by GitHub Actions; the development container itself does not have an Android SDK installation.
+Python regression tests cover the solver and synthetic screenshot recognition. The native Kotlin model/solver has regression tests for normal solving, blocked cells, and rejection of touching starting cats. Full Android packaging is covered by GitHub Actions; the development container itself does not have an Android SDK installation.
 
 ## Roadmap
 
