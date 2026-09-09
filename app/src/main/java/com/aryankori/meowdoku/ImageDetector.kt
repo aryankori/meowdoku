@@ -47,7 +47,8 @@ class ImageDetector {
         val samples = Array(n * n) { idx -> sampleColor(image, grid[idx]) }
         val palette = clusterPalette(samples, n)
         val paletteList = palette.toList()
-        val regions = Array(n) { r -> IntArray(n) { c -> nearestPalette(samples[r * n + c], paletteList) } }
+        val labels = assignPaletteLabels(samples, paletteList)
+        val regions = Array(n) { r -> IntArray(n) { c -> labels[r * n + c] } }
         val cats = mutableSetOf<Coord>()
         val blocked = mutableSetOf<Coord>()
         val cellConfidence = Array(n) { MutableList(n) { 0f } }
@@ -171,9 +172,70 @@ class ImageDetector {
             }
         }
 
-        // Some phone screenshots clip the final board row under the bottom edge.
-        // If one axis has exactly one more lattice position than the other, recover
-        // that row/column geometrically and sample its still-visible pixels directly.
+        // Real screenshots can contain a board edge whose cells are almost entirely
+        // desaturated by clipping, fading, or a translucent overlay. The colored-cell
+        // mask may therefore find only a subset of one row/column. When the X/Y
+        // lattices still expose the same number of regular positions, prefer the full
+        // lattice and synthesize missing component geometry from the regular spacing.
+        if (xCenters.size == yCenters.size && xCenters.size >= 4) {
+            val n = xCenters.size
+            val xs = xCenters.toList()
+            val ys = yCenters.toList()
+            val xDiffs = diffs(xs)
+            val yDiffs = diffs(ys)
+            val xStep = median(xDiffs).toFloat()
+            val yStep = median(yDiffs).toFloat()
+            val xRegularity = if (n > 1) stddev(xDiffs) / xStep else 0.0
+            val yRegularity = if (n > 1) stddev(yDiffs) / yStep else 0.0
+            if (xStep > 0f && yStep > 0f && xRegularity <= .12 && yRegularity <= .12) {
+                val radius = .42f * maxOf(xStep, yStep)
+                val chosen = mutableListOf<Component>()
+                val used = BooleanArray(filtered.size)
+                var realCount = 0
+                var valid = true
+                for (r in 0 until n) {
+                    for (c in 0 until n) {
+                        val tx = xs[c]
+                        val ty = ys[r]
+                        var bestIndex = -1
+                        var bestDistance = Float.POSITIVE_INFINITY
+                        for (i in filtered.indices) {
+                            if (used[i]) continue
+                            val dx = centers[i].first - tx
+                            val dy = centers[i].second - ty
+                            val distance = sqrt(dx * dx + dy * dy)
+                            if (distance < bestDistance) {
+                                bestDistance = distance
+                                bestIndex = i
+                            }
+                        }
+                        if (bestIndex >= 0 && bestDistance <= radius) {
+                            used[bestIndex] = true
+                            chosen += filtered[bestIndex]
+                            realCount++
+                        } else {
+                            chosen += Component(
+                                left = (tx - medW / 2f).toInt(),
+                                top = (ty - medH / 2f).toInt(),
+                                width = medW.toInt().coerceAtLeast(1),
+                                height = medH.toInt().coerceAtLeast(1),
+                            )
+                        }
+                    }
+                }
+                // Require substantial occupancy so an unrelated decorative grid does
+                // not win merely because it has a regular-looking lattice.
+                if (realCount >= (n * n * .78f).toInt()) {
+                    return GridSelection(chosen, n, xs, ys)
+                } else {
+                    valid = false
+                }
+                if (!valid) {
+                    // fall through to the normal complete-grid result
+                }
+            }
+        }
+
         if (xCenters.size == yCenters.size + 1 && yCenters.size >= 4) {
             val n = xCenters.size
             val xs = xCenters
@@ -366,8 +428,7 @@ class ImageDetector {
     private fun clusterPalette(samples: Array<IntArray>, k: Int): Array<IntArray> {
         val centers = mutableListOf<IntArray>()
         // Farthest-point seeding avoids duplicate/empty palette entries when some
-        // colors are much more common than others (the previous greedy seeding could
-        // leave a region ID unused, making Puzzle validation fail).
+        // colors are much more common than others.
         centers += samples.maxByOrNull { saturationScore(it) }?.copyOf() ?: samples[0].copyOf()
         while (centers.size < k) {
             val next = samples.maxByOrNull { sample ->
@@ -398,16 +459,38 @@ class ImageDetector {
                 }
             }
         }
-
-        // Guarantee that every region ID 0..k-1 is represented by at least one
-        // sample. This is a safety net for visually similar colors.
-        val used = BooleanArray(k)
-        samples.forEach { used[nearestPalette(it, centers.toList())] = true }
-        for (i in 0 until k) if (!used[i]) {
-            val replacement = samples.maxByOrNull { sample -> centers.minOf { distance(sample, it) } }
-            if (replacement != null) centers[i] = replacement.copyOf()
-        }
         return centers.toTypedArray()
+    }
+
+    private fun assignPaletteLabels(samples: Array<IntArray>, palette: List<IntArray>): IntArray {
+        val labels = IntArray(samples.size) { nearestPalette(samples[it], palette) }
+        val counts = IntArray(palette.size)
+        labels.forEach { counts[it]++ }
+
+        // K-means can converge with two very similar palette entries receiving no
+        // nearest samples. Move the least-expensive sample from a populated cluster
+        // to each missing cluster so Puzzle's region-ID invariant is always true.
+        for (missing in palette.indices) {
+            if (counts[missing] > 0) continue
+            var bestIndex = -1
+            var bestPenalty = Float.POSITIVE_INFINITY
+            for (i in samples.indices) {
+                val current = labels[i]
+                if (counts[current] <= 1) continue
+                val penalty = distance(samples[i], palette[missing]) - distance(samples[i], palette[current])
+                if (penalty < bestPenalty) {
+                    bestPenalty = penalty
+                    bestIndex = i
+                }
+            }
+            if (bestIndex >= 0) {
+                val old = labels[bestIndex]
+                counts[old]--
+                labels[bestIndex] = missing
+                counts[missing]++
+            }
+        }
+        return labels
     }
 
     private fun saturationScore(rgb: IntArray): Float {
