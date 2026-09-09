@@ -1,9 +1,11 @@
 package com.aryankori.meowdoku
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,11 +49,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val MAX_SCREENSHOT_DIMENSION = 2200
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sharedUri = intent?.takeIf { it.action == Intent.ACTION_SEND }
-            ?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        val sharedUri = when {
+            intent?.action != Intent.ACTION_SEND -> null
+            Build.VERSION.SDK_INT >= 33 -> intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else -> @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
         setContent { MeowdokuApp(sharedUri) }
     }
 }
@@ -62,9 +69,7 @@ private fun MeowdokuApp(initialUri: Uri?) {
     val scope = rememberCoroutineScope()
     var pendingBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        pendingBitmap = try {
-            uri?.let { context.contentResolver.openInputStream(it)?.use(BitmapFactory::decodeStream) }
-        } catch (_: Exception) { null }
+        pendingBitmap = uri?.let { decodeScreenshot(context, it) }
     }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var status by remember { mutableStateOf("Import a Meowdoku screenshot to solve it.") }
@@ -75,10 +80,8 @@ private fun MeowdokuApp(initialUri: Uri?) {
 
     LaunchedEffect(initialUri) {
         initialUri?.let { uri ->
-            bitmap = try {
-                context.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
-            } catch (_: Exception) { null }
-            if (bitmap != null) status = "Screenshot imported. Tap Solve."
+            bitmap = decodeScreenshot(context, uri)
+            status = if (bitmap != null) "Screenshot imported. Tap Solve." else "Could not read the shared screenshot."
         }
     }
 
@@ -124,6 +127,7 @@ private fun MeowdokuApp(initialUri: Uri?) {
 
     fun toggleCell(cell: Coord) {
         val board = detected ?: return
+        if (solving) return
         val cats = board.puzzle.cats.toMutableSet()
         val blocked = board.puzzle.blocked.toMutableSet()
         when {
@@ -131,14 +135,26 @@ private fun MeowdokuApp(initialUri: Uri?) {
             cell in blocked -> blocked.remove(cell)
             else -> cats.add(cell)
         }
-        try {
-            val puzzle = Puzzle(board.puzzle.regions, cats, blocked)
-            val result = Solver(puzzle).solve()
-            detected = board.copy(puzzle = puzzle)
-            solved = result
-            status = "Board corrected and re-solved"
-        } catch (e: Exception) {
-            status = "Correction rejected: ${e.message ?: "invalid board"}"
+
+        val candidateBoard = board.copy(puzzle = Puzzle(board.puzzle.regions, cats, blocked))
+        detected = candidateBoard
+        solved = null
+        solving = true
+        status = "Checking correction…"
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) { Solver(candidateBoard.puzzle).solve() }
+                solved = result
+                status = "Board corrected and re-solved"
+            } catch (e: Exception) {
+                detected = board
+                solved = try {
+                    withContext(Dispatchers.Default) { Solver(board.puzzle).solve() }
+                } catch (_: Exception) { null }
+                status = "Correction rejected: ${e.message ?: "invalid board"}"
+            } finally {
+                solving = false
+            }
         }
     }
 
@@ -193,7 +209,7 @@ private fun MeowdokuApp(initialUri: Uri?) {
                         if (board.confidence < .70f || minCellConfidence < .55f) {
                             Text("Low-confidence recognition detected. Review the cells before tapping the result into the game.")
                         }
-                        Button(onClick = { reviewing = !reviewing }) {
+                        Button(onClick = { reviewing = !reviewing }, enabled = !solving) {
                             Text(if (reviewing) "Finish review" else "Review / correct cells")
                         }
                         if (reviewing) {
@@ -234,6 +250,40 @@ private fun MeowdokuApp(initialUri: Uri?) {
     }
 }
 
+private fun decodeScreenshot(context: Context, uri: Uri): Bitmap? {
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > MAX_SCREENSHOT_DIMENSION) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        } ?: return null
+
+        val maxDim = maxOf(decoded.width, decoded.height)
+        if (maxDim <= MAX_SCREENSHOT_DIMENSION) decoded
+        else {
+            val scale = MAX_SCREENSHOT_DIMENSION.toFloat() / maxDim
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1),
+                true,
+            ).also { if (it !== decoded) decoded.recycle() }
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
 @Composable
 private fun BoardReview(puzzle: Puzzle, onCellClick: (Coord) -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -248,6 +298,7 @@ private fun BoardReview(puzzle: Puzzle, onCellClick: (Coord) -> Unit) {
                     }
                     Button(
                         onClick = { onCellClick(cell) },
+                        enabled = true,
                         modifier = Modifier.weight(1f).height(42.dp),
                         contentPadding = PaddingValues(0.dp),
                     ) { Text(label) }
