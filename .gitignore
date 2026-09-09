@@ -6,3 +6,11 @@ venv/
 dist/
 build/
 *.egg-info/
+.gradle/
+.idea/
+local.properties
+*.iml
+*/build/
+.externalNativeBuild/
+.cxx/
+.DS_Store
