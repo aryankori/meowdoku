@@ -34,8 +34,8 @@ class ImageDetector {
         val medW = median(components.map { it.width.toDouble() }).toFloat()
         val medH = median(components.map { it.height.toDouble() }).toFloat()
         val filtered = components.filter {
-            it.width in (medW * .84f)..(medW * 1.16f) &&
-                it.height in (medH * .84f)..(medH * 1.16f)
+            it.width.toFloat() in (medW * .84f)..(medW * 1.16f) &&
+                it.height.toFloat() in (medH * .84f)..(medH * 1.16f)
         }
         require(filtered.size >= 16) { "Colored-cell detection was too noisy" }
 
@@ -45,7 +45,8 @@ class ImageDetector {
 
         val samples = Array(n * n) { idx -> sampleColor(image, grid[idx]) }
         val palette = clusterPalette(samples, n)
-        val regions = Array(n) { r -> IntArray(n) { c -> nearestPalette(samples[r * n + c], palette) } }
+        val paletteList = palette.toList()
+        val regions = Array(n) { r -> IntArray(n) { c -> nearestPalette(samples[r * n + c], paletteList) } }
         val cats = mutableSetOf<Coord>()
         val blocked = mutableSetOf<Coord>()
         val cellConfidence = Array(n) { MutableList(n) { 0f } }
@@ -70,7 +71,7 @@ class ImageDetector {
             if (cat > .045f) cats += Coord(r, c)
             else if (cross > .50f) blocked += Coord(r, c)
 
-            val colorConfidence = paletteConfidence(samples[idx], palette)
+            val colorConfidence = paletteConfidence(samples[idx], paletteList)
             cellConfidence[r][c] = geometricConfidence[r][c] * .30f +
                 colorConfidence * .45f + markConfidence * .25f
         }
