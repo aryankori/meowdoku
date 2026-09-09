@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,11 +43,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val sharedUri = intent?.takeIf { it.action == Intent.ACTION_SEND }?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        val sharedUri = intent?.takeIf { it.action == Intent.ACTION_SEND }
+            ?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         setContent { MeowdokuApp(sharedUri) }
     }
 }
@@ -54,6 +59,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MeowdokuApp(initialUri: Uri?) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var pendingBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         pendingBitmap = try {
@@ -64,10 +70,13 @@ private fun MeowdokuApp(initialUri: Uri?) {
     var status by remember { mutableStateOf("Import a Meowdoku screenshot to solve it.") }
     var detected by remember { mutableStateOf<ImageDetector.DetectedBoard?>(null) }
     var solved by remember { mutableStateOf<SolveResult?>(null) }
+    var solving by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialUri) {
         initialUri?.let { uri ->
-            bitmap = try { context.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream) } catch (_: Exception) { null }
+            bitmap = try {
+                context.contentResolver.openInputStream(uri)?.use(BitmapFactory::decodeStream)
+            } catch (_: Exception) { null }
             if (bitmap != null) status = "Screenshot imported. Tap Solve."
         }
     }
@@ -83,17 +92,25 @@ private fun MeowdokuApp(initialUri: Uri?) {
 
     fun solveCurrent() {
         val current = bitmap ?: return
+        if (solving) return
+        solving = true
         status = "Detecting board…"
-        try {
-            val board = ImageDetector().detect(current)
-            val result = Solver(board.puzzle).solve()
-            detected = board
-            solved = result
-            status = "Solved ${board.puzzle.size}×${board.puzzle.size} board"
-        } catch (e: Exception) {
-            detected = null
-            solved = null
-            status = "Could not solve: ${e.message ?: "unknown error"}"
+        scope.launch {
+            try {
+                val (board, result) = withContext(Dispatchers.Default) {
+                    val board = ImageDetector().detect(current)
+                    board to Solver(board.puzzle).solve()
+                }
+                detected = board
+                solved = result
+                status = "Solved ${board.puzzle.size}×${board.puzzle.size} board"
+            } catch (e: Exception) {
+                detected = null
+                solved = null
+                status = "Could not solve: ${e.message ?: "unknown error"}"
+            } finally {
+                solving = false
+            }
         }
     }
 
@@ -105,8 +122,12 @@ private fun MeowdokuApp(initialUri: Uri?) {
             Text("Meowdoku Solver", style = MaterialTheme.typography.headlineMedium)
             Text("Screenshot → board recognition → exact constraint solution")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { chooser.launch("image/*") }) { Text("Choose screenshot") }
-                Button(onClick = ::solveCurrent, enabled = bitmap != null) { Text("Solve") }
+                Button(onClick = { chooser.launch("image/*") }, enabled = !solving) {
+                    Text("Choose screenshot")
+                }
+                Button(onClick = ::solveCurrent, enabled = bitmap != null && !solving) {
+                    Text(if (solving) "Solving…" else "Solve")
+                }
             }
             Text(status)
 
