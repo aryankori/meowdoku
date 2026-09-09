@@ -20,9 +20,12 @@ class ImageDetector {
 
         val medW = median(components.map { it.width.toDouble() }).toFloat()
         val medH = median(components.map { it.height.toDouble() }).toFloat()
+        // UI controls and decorative saturated elements can be larger/smaller than cells.
+        // Keep components close to the dominant cell dimensions so they cannot create
+        // extra grid rows/columns.
         val filtered = components.filter {
-            it.width in (medW * .70f)..(medW * 1.30f) &&
-                it.height in (medH * .70f)..(medH * 1.30f)
+            it.width in (medW * .84f)..(medW * 1.16f) &&
+                it.height in (medH * .84f)..(medH * 1.16f)
         }
         val tolerance = maxOf(medW, medH) * .55f
         val xs = clusterCenters(filtered.map { it.cx }, tolerance)
@@ -44,12 +47,15 @@ class ImageDetector {
         val regions = Array(n) { r -> IntArray(n) { c -> nearestPalette(samples[r * n + c], palette) } }
         val cats = mutableSetOf<Coord>()
         val blocked = mutableSetOf<Coord>()
+        // On screenshots where most cells already have X marks, the median-relative
+        // threshold collapses. A fixed hit ratio is more stable for this UI.
+        val xCut = .50f
         for (r in 0 until n) for (c in 0 until n) {
             val cell = grid[r][c]!!
             val cat = catScore(image, cell)
             val cross = xScore(image, cell)
             if (cat > .045f) cats += Coord(r, c)
-            else if (cross > .10f) blocked += Coord(r, c)
+            else if (cross > xCut) blocked += Coord(r, c)
         }
 
         val puzzle = Puzzle(regions, cats, blocked)
