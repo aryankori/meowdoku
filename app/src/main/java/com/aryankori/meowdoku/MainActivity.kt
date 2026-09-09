@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -175,7 +174,8 @@ private fun MeowdokuApp(initialUri: Uri?) {
                         if (!reviewing) {
                             detected?.let { board ->
                                 solved?.let { result ->
-                                    SolutionOverlay(board.centers, result.solution, bmp.width, bmp.height)
+                                    val missing = result.solution - board.puzzle.cats
+                                    SolutionOverlay(board.centers, missing, bmp.width, bmp.height)
                                 }
                             }
                         }
@@ -189,9 +189,9 @@ private fun MeowdokuApp(initialUri: Uri?) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Recognition", style = MaterialTheme.typography.titleMedium)
                         Text("${board.puzzle.size}×${board.puzzle.size} • overall ${(board.confidence * 100).toInt()}% • weakest cell ${(minCellConfidence * 100).toInt()}%")
-                        Text("${board.puzzle.cats.size} cats • ${board.puzzle.blocked.size} X marks")
+                        Text("${board.puzzle.cats.size} existing cats • ${board.puzzle.blocked.size} X marks")
                         if (board.confidence < .70f || minCellConfidence < .55f) {
-                            Text("Low-confidence recognition detected. Review the cells before tapping in the game.")
+                            Text("Low-confidence recognition detected. Review the cells before tapping the result into the game.")
                         }
                         Button(onClick = { reviewing = !reviewing }) {
                             Text(if (reviewing) "Finish review" else "Review / correct cells")
@@ -205,16 +205,28 @@ private fun MeowdokuApp(initialUri: Uri?) {
             }
 
             solved?.let { result ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("Solution", style = MaterialTheme.typography.titleMedium)
-                        Text("${result.solution.size} cats • ${result.nodes} search nodes • ${if (result.unique) "unique" else "multiple solutions"}")
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            result.solution
-                                .sortedWith(compareBy<Coord> { it.row }.thenBy { it.col })
-                                .joinToString("\n") { "Row ${it.row + 1}, column ${it.col + 1}" },
-                        )
+                detected?.let { board ->
+                    val missing = result.solution - board.puzzle.cats
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Tap guide", style = MaterialTheme.typography.titleMedium)
+                            if (missing.isEmpty()) {
+                                Text("Puzzle already has all required cats.")
+                            } else {
+                                Text("Place ${missing.size} new cats in row/column order:")
+                                missing
+                                    .sortedWith(compareBy<Coord> { it.row }.thenBy { it.col })
+                                    .forEachIndexed { index, cell ->
+                                        Text("${index + 1}. Row ${cell.row + 1}, column ${cell.col + 1}")
+                                    }
+                            }
+                        }
+                    }
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text("Solution", style = MaterialTheme.typography.titleMedium)
+                            Text("${result.solution.size} total cats • ${result.nodes} search nodes • ${if (result.unique) "unique" else "multiple solutions"}")
+                        }
                     }
                 }
             }
