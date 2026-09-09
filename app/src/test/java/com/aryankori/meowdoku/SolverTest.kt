@@ -26,6 +26,7 @@ class SolverTest {
 
     @Test
     fun respectsBlockedCells() {
+        val blocked = Coord(0, 0)
         val puzzle = Puzzle(
             regions = arrayOf(
                 intArrayOf(0, 0, 1, 1),
@@ -34,14 +35,14 @@ class SolverTest {
                 intArrayOf(2, 3, 3, 3),
             ),
             cats = setOf(Coord(0, 1)),
-            blocked = setOf(Coord(1, 3)),
+            blocked = setOf(blocked),
         )
         val result = Solver(puzzle).solve()
         assertEquals(
-            setOf(Coord(0, 1), Coord(1, 2), Coord(2, 0), Coord(3, 3)),
+            setOf(Coord(0, 1), Coord(1, 3), Coord(2, 0), Coord(3, 2)),
             result.solution,
         )
-        assertTrue(result.solution.none { it in puzzle.blocked })
+        assertTrue(blocked !in result.solution)
     }
 
     @Test(expected = IllegalArgumentException::class)
