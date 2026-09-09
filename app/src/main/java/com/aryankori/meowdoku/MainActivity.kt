@@ -50,6 +50,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val MAX_SCREENSHOT_DIMENSION = 2200
+private const val AUTO_REVIEW_CONFIDENCE = 0.70f
+private const val AUTO_REVIEW_CELL_CONFIDENCE = 0.55f
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,7 +111,14 @@ private fun MeowdokuApp(initialUri: Uri?) {
                 try {
                     val result = withContext(Dispatchers.Default) { Solver(board.puzzle).solve() }
                     solved = result
-                    status = "Solved ${board.puzzle.size}×${board.puzzle.size} board"
+                    val minCellConfidence = board.cellConfidence.flatten().minOrNull() ?: board.confidence
+                    val needsReview = board.confidence < AUTO_REVIEW_CONFIDENCE || minCellConfidence < AUTO_REVIEW_CELL_CONFIDENCE
+                    reviewing = needsReview
+                    status = if (needsReview) {
+                        "Solved, but recognition confidence is low. Review the detected cells before using the guide."
+                    } else {
+                        "Solved ${board.puzzle.size}×${board.puzzle.size} board"
+                    }
                 } catch (e: Exception) {
                     solved = null
                     reviewing = true
@@ -140,6 +149,7 @@ private fun MeowdokuApp(initialUri: Uri?) {
         detected = candidateBoard
         solved = null
         solving = true
+        reviewing = true
         status = "Checking correction…"
         scope.launch {
             try {
@@ -206,15 +216,15 @@ private fun MeowdokuApp(initialUri: Uri?) {
                         Text("Recognition", style = MaterialTheme.typography.titleMedium)
                         Text("${board.puzzle.size}×${board.puzzle.size} • overall ${(board.confidence * 100).toInt()}% • weakest cell ${(minCellConfidence * 100).toInt()}%")
                         Text("${board.puzzle.cats.size} existing cats • ${board.puzzle.blocked.size} X marks")
-                        if (board.confidence < .70f || minCellConfidence < .55f) {
-                            Text("Low-confidence recognition detected. Review the cells before tapping the result into the game.")
+                        if (board.confidence < AUTO_REVIEW_CONFIDENCE || minCellConfidence < AUTO_REVIEW_CELL_CONFIDENCE) {
+                            Text("Low-confidence recognition detected. Review the cells before using the tap guide.")
                         }
                         Button(onClick = { reviewing = !reviewing }, enabled = !solving) {
                             Text(if (reviewing) "Finish review" else "Review / correct cells")
                         }
                         if (reviewing) {
                             Text("Tap a cell to cycle: empty → cat → X → empty")
-                            BoardReview(board.puzzle, ::toggleCell)
+                            BoardReview(board.puzzle, !solving, ::toggleCell)
                         }
                     }
                 }
@@ -223,18 +233,20 @@ private fun MeowdokuApp(initialUri: Uri?) {
             solved?.let { result ->
                 detected?.let { board ->
                     val missing = result.solution - board.puzzle.cats
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Tap guide", style = MaterialTheme.typography.titleMedium)
-                            if (missing.isEmpty()) {
-                                Text("Puzzle already has all required cats.")
-                            } else {
-                                Text("Place ${missing.size} new cats in row/column order:")
-                                missing
-                                    .sortedWith(compareBy<Coord> { it.row }.thenBy { it.col })
-                                    .forEachIndexed { index, cell ->
-                                        Text("${index + 1}. Row ${cell.row + 1}, column ${cell.col + 1}")
-                                    }
+                    if (!reviewing) {
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Tap guide", style = MaterialTheme.typography.titleMedium)
+                                if (missing.isEmpty()) {
+                                    Text("Puzzle already has all required cats.")
+                                } else {
+                                    Text("Place ${missing.size} new cats in row/column order:")
+                                    missing
+                                        .sortedWith(compareBy<Coord> { it.row }.thenBy { it.col })
+                                        .forEachIndexed { index, cell ->
+                                            Text("${index + 1}. Row ${cell.row + 1}, column ${cell.col + 1}")
+                                        }
+                                }
                             }
                         }
                     }
@@ -285,7 +297,7 @@ private fun decodeScreenshot(context: Context, uri: Uri): Bitmap? {
 }
 
 @Composable
-private fun BoardReview(puzzle: Puzzle, onCellClick: (Coord) -> Unit) {
+private fun BoardReview(puzzle: Puzzle, enabled: Boolean, onCellClick: (Coord) -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (r in 0 until puzzle.size) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -298,7 +310,7 @@ private fun BoardReview(puzzle: Puzzle, onCellClick: (Coord) -> Unit) {
                     }
                     Button(
                         onClick = { onCellClick(cell) },
-                        enabled = true,
+                        enabled = enabled,
                         modifier = Modifier.weight(1f).height(42.dp),
                         contentPadding = PaddingValues(0.dp),
                     ) { Text(label) }
