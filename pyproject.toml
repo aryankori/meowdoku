@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meowdoku-solver"
+version = "0.1.0"
+description = "Constraint solver for Meowdoku-style cat placement puzzles"
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+vision = ["numpy>=1.26", "opencv-python>=4.8"]
+dev = ["pytest>=8"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
