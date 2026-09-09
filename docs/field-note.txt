@@ -1,0 +1,1 @@
+Field regression target added on 2026-09-09: real Meowdoku Level 19 screenshot with 10x10 board and a faded bottom row. See V0.3_SCREENSHOT_REGRESSION.md.
