@@ -71,6 +71,7 @@ private fun MeowdokuApp(initialUri: Uri?) {
     var detected by remember { mutableStateOf<ImageDetector.DetectedBoard?>(null) }
     var solved by remember { mutableStateOf<SolveResult?>(null) }
     var solving by remember { mutableStateOf(false) }
+    var reviewing by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialUri) {
         initialUri?.let { uri ->
@@ -86,6 +87,7 @@ private fun MeowdokuApp(initialUri: Uri?) {
             bitmap = it
             detected = null
             solved = null
+            reviewing = false
             status = "Screenshot imported. Tap Solve."
         }
     }
@@ -94,6 +96,7 @@ private fun MeowdokuApp(initialUri: Uri?) {
         val current = bitmap ?: return
         if (solving) return
         solving = true
+        reviewing = false
         status = "Detecting board…"
         scope.launch {
             try {
@@ -111,6 +114,25 @@ private fun MeowdokuApp(initialUri: Uri?) {
             } finally {
                 solving = false
             }
+        }
+    }
+
+    fun toggleCell(cell: Coord) {
+        val board = detected ?: return
+        val cats = board.puzzle.cats.toMutableSet()
+        val blocked = board.puzzle.blocked.toMutableSet()
+        when {
+            cell in cats -> { cats.remove(cell); blocked.add(cell) }
+            cell in blocked -> blocked.remove(cell)
+            else -> cats.add(cell)
+        }
+        try {
+            val puzzle = Puzzle(board.puzzle.regions, cats, blocked)
+            detected = board.copy(puzzle = puzzle)
+            solved = Solver(puzzle).solve()
+            status = "Board corrected and re-solved"
+        } catch (e: Exception) {
+            status = "Correction rejected: ${e.message ?: "invalid board"}"
         }
     }
 
@@ -143,10 +165,29 @@ private fun MeowdokuApp(initialUri: Uri?) {
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Fit,
                         )
-                        detected?.let { board ->
-                            solved?.let { result ->
-                                SolutionOverlay(board.centers, result.solution, bmp.width, bmp.height)
+                        if (!reviewing) {
+                            detected?.let { board ->
+                                solved?.let { result ->
+                                    SolutionOverlay(board.centers, result.solution, bmp.width, bmp.height)
+                                }
                             }
+                        }
+                    }
+                }
+            }
+
+            detected?.let { board ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Recognition", style = MaterialTheme.typography.titleMedium)
+                        Text("${board.puzzle.size}×${board.puzzle.size} • confidence ${(board.confidence * 100).toInt()}%")
+                        Text("${board.puzzle.cats.size} cats • ${board.puzzle.blocked.size} X marks")
+                        Button(onClick = { reviewing = !reviewing }) {
+                            Text(if (reviewing) "Finish review" else "Review / correct cells")
+                        }
+                        if (reviewing) {
+                            Text("Tap a cell to cycle: empty → cat → X → empty")
+                            BoardReview(board.puzzle, ::toggleCell)
                         }
                     }
                 }
@@ -164,6 +205,29 @@ private fun MeowdokuApp(initialUri: Uri?) {
                                 .joinToString("\n") { "Row ${it.row + 1}, column ${it.col + 1}" },
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardReview(puzzle: Puzzle, onCellClick: (Coord) -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        for (r in 0 until puzzle.size) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (c in 0 until puzzle.size) {
+                    val cell = Coord(r, c)
+                    val label = when {
+                        cell in puzzle.cats -> "🐱"
+                        cell in puzzle.blocked -> "X"
+                        else -> "·"
+                    }
+                    Button(
+                        onClick = { onCellClick(cell) },
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) { Text(label) }
                 }
             }
         }
