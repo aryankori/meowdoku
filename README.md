@@ -73,6 +73,27 @@ The Android detector intentionally avoids OpenCV/ML runtime dependencies for the
 
 `.github/workflows/android.yml` builds the debug APK and runs the Android unit tests on every push to `main` and every pull request. It uses JDK 17 and Gradle 9.6.0.
 
+## Latest release
+
+### v0.2.0 — 2026-09-09
+
+**Android debug APK — latest build**
+
+This release candidate packages the current native Android MVP with screenshot import/share support, on-device recognition and solving, confidence-gated solution overlays, asynchronous solving, and manual board correction/review.
+
+The APK is produced by the Android CI workflow as the `meowdoku-debug-apk` artifact. Because this build is a debug APK, Android may require installation permission for the source used to install it.
+
+**Release checklist**
+
+- [x] Python solver and vision regression tests
+- [x] Native Kotlin solver tests
+- [x] Screenshot import and Android share-sheet flow
+- [x] Recognition confidence and low-confidence review gate
+- [x] Manual cat/X correction with re-solving
+- [x] CI debug APK artifact
+- [ ] Signed production APK / Play-ready release
+- [ ] Direct GitHub Release asset publication
+
 ## Manual puzzle input
 
 ```bash
