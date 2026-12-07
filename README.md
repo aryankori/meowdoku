@@ -2,6 +2,11 @@
 
 A local, screenshot-first solver for the Android game **Meowdoku**.
 
+[![tests](https://github.com/aryankori/meowdoku/actions/workflows/tests.yml/badge.svg)](https://github.com/aryankori/meowdoku/actions/workflows/tests.yml)
+[![Android CI](https://github.com/aryankori/meowdoku/actions/workflows/android.yml/badge.svg)](https://github.com/aryankori/meowdoku/actions/workflows/android.yml)
+
+Screenshot in, solution out: a Python and Kotlin solver that reads a puzzle screenshot, rebuilds the grid and solves it with constraint backtracking, on a laptop or on the phone.
+
 ## What it does
 
 Give it a normal phone screenshot of a puzzle. The Python implementation detects the coloured board, infers 6×6/7×7/8×8-style grids, identifies existing cats and X marks, and solves the four constraints: one cat per row, one cat per column, one cat per colour region, and no touching even diagonally.
@@ -75,9 +80,9 @@ The Android detector intentionally avoids OpenCV/ML runtime dependencies for the
 
 ## Latest release
 
-### v0.2.0 — 2026-09-09
+### v0.2.0: 9 Sep 2026
 
-**Android debug APK — latest build**
+**Android debug APK: latest build**
 
 This release candidate packages the current native Android MVP with screenshot import/share support, on-device recognition and solving, confidence-gated solution overlays, asynchronous solving, and manual board correction/review.
 
@@ -119,3 +124,7 @@ Python regression tests cover the solver and synthetic screenshot recognition. T
 - add a live-screen capture flow;
 - show a compact “tap these cells” guide;
 - optionally integrate Accessibility/ADB automation after recognition is reliable.
+
+## License
+
+[MIT](LICENSE)
